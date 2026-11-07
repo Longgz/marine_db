@@ -1,0 +1,56 @@
+name: marine-db
+
+x-backend: &backend
+  build: ./backend
+  env_file: .env
+  environment:
+    DB_HOST: db
+    DATA_ROOT: /data
+  volumes:
+    - data:/data           # kho tệp bất biến (store) + vùng tạm (staging)
+  depends_on:
+    db: { condition: service_healthy }
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: ${DB_NAME:-marine}
+      POSTGRES_USER: ${DB_USER:-marine}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Đặt DB_PASSWORD trong .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-marine} -d ${DB_NAME:-marine}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    # Không mở cổng 5432 ra ngoài. Cần truy cập từ máy chủ thì bỏ chú thích dòng dưới (chỉ bind localhost):
+    # ports: ["127.0.0.1:5432:5432"]
+
+  backend:
+    <<: *backend
+    # image và lệnh mặc định lấy từ Dockerfile (gunicorn); migrate chạy ở entrypoint
+
+  worker:
+    <<: *backend
+    command: ["python", "manage.py", "process_imports"]   # kiểm tra gói ZIP ở nền
+    depends_on:
+      db: { condition: service_healthy }
+      backend: { condition: service_started }
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        VITE_BASEMAP_TILES: ${VITE_BASEMAP_TILES:-}
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on: [backend]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  data:
